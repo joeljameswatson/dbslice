@@ -610,7 +610,31 @@ class PostgreSQLAdapter(DatabaseAdapter):
             return set()
 
         result: set[tuple[Any, ...]] = set()
-        pk_values_list = list(target_pk_values)
+
+        # If FK targets non-PK columns, resolve PKs to target column values
+        target_table = fk.target_table
+        target_cols = fk.target_columns
+        target_table_info = schema.get_table(target_table)
+        target_pk_cols = target_table_info.primary_key if target_table_info else ()
+        if target_cols and tuple(target_cols) != tuple(target_pk_cols):
+            resolved_values: set[tuple[Any, ...]] = set()
+            tc_select = ", ".join(f'"{c}"' for c in target_cols)
+            for pk_tuple in target_pk_values:
+                if len(target_pk_cols) == 1:
+                    cond = f'"{target_pk_cols[0]}" = %s'
+                    p = [pk_tuple[0]]
+                else:
+                    cond = " AND ".join(f'"{c}" = %s' for c in target_pk_cols)
+                    p = list(pk_tuple)
+                q = f'SELECT DISTINCT {tc_select} FROM "{target_table}" WHERE {cond}'
+                with self._conn.cursor() as cur:
+                    cur.execute(q, p)
+                    for row in cur.fetchall():
+                        if None not in row:
+                            resolved_values.add(row)
+            pk_values_list = list(resolved_values)
+        else:
+            pk_values_list = list(target_pk_values)
         effective_batch_size = self._effective_batch_size(len(fk_cols))
 
         pk_select = ", ".join(f'"{c}"' for c in pk_cols)
